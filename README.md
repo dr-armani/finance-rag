@@ -28,4 +28,21 @@ Finally, while RAG can reduce hallucinations, it cannot eliminate them entirely.
 
 Meanwhile, there are many RAG diagrams available, but I was not convinced that any were clear enough. So I created this diagram. Please let me know if you’ve seen a better version.  
 
-![Simple RAG Diagram](https://github.com/dr-armani/simple-rag/blob/main/RAG.jpg)
+![Simple RAG Diagram](RAG.jpg)
+
+## Implementation
+
+`rag.py` implements both functions with LangChain:
+
+- **Ingest:** loads a PDF (`PyPDFLoader`), splits it into 1,000-character chunks with 200 characters of overlap, embeds them with `sentence-transformers/all-mpnet-base-v2` (local, CPU), and stores them in a persistent Chroma database (`./chroma_db`). A PDF already in the database is skipped.
+- **Retrieve:** fetches the 4 most similar chunks, labels each with its file and page, and asks Gemini to answer only from them, citing the chunks it uses, or to reply "I don't know".
+
+`RAG.ipynb` is the original Google Colab run, with `gemini-1.5-flash` (since retired by Google).
+
+```bash
+pip install -r requirements.txt
+export GOOGLE_API_KEY=your-key   # in Colab, a secret named GOOGLE_API_KEY also works
+python rag.py                    # asks for a PDF path, then a question
+```
+
+The model defaults to `gemini-3.8-flash`; set `GEMINI_MODEL` to use another.

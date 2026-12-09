@@ -1,6 +1,13 @@
 # Developed by Daniel Armani (August 2025)
+#
+# Usage:
+#   pip install -r requirements.txt
+#   export GOOGLE_API_KEY=your-key        # in Colab, a secret named GOOGLE_API_KEY also works
+#   python rag.py
 
-!pip install -U langchain-google-genai langchain-community langchain-huggingface sentence-transformers chromadb pypdf
+import os
+import sys
+import textwrap
 
 # Set up the embedding model
 
@@ -16,10 +23,9 @@ print("Embedding is set up using HuggingFace.")
 
 # Set up the ingest function
 
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-import os
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 persist_directory = "./chroma_db"
 db = None
@@ -53,14 +59,12 @@ def ingest(pdf_path: str):
         print("\n chunk 0 : " + str(chunks[0]))
         print("\n chunk 1 : " + str(chunks[1]))
 
-    # Add the new chunks to the database (either new or existing)
+    # Add the new chunks to the database (either new or existing); Chroma saves to persist_directory automatically
     if db_exists:
         db.add_documents(chunks)
     else:
         db = Chroma.from_documents(chunks, embeddings, persist_directory=persist_directory)
 
-
-    db.persist()
     print(f"\n Successfully processed {pdf_path} and stored {len(chunks)} embeddings in {persist_directory}")
     return db # Return the updated or newly created db object
 
@@ -68,27 +72,28 @@ print("The function ingest() is created.")
 
 # Set up the LLM
 
-try:
-    from google.colab import userdata
-    GOOGLE_API_KEY = userdata.get('GOOGLE_API_KEY')
-    # genai.configure(api_key=GOOGLE_API_KEY) # No need to configure genai separately if using ChatGoogleGenerativeAI
-except userdata.SecretNotFoundError:
-    print("Error: GOOGLE_API_KEY not found in Colab secrets.")
-    GOOGLE_API_KEY = None # Set to None to avoid errors later
-    import sys
-    sys.exit(1)
+GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY")
+if not GOOGLE_API_KEY:
+    try:
+        from google.colab import userdata  # Colab secrets
+        GOOGLE_API_KEY = userdata.get('GOOGLE_API_KEY')
+    except Exception:
+        pass
+if not GOOGLE_API_KEY:
+    sys.exit("Error: set the GOOGLE_API_KEY environment variable (or a Colab secret with that name).")
 
 from langchain_google_genai import ChatGoogleGenerativeAI
-llm = ChatGoogleGenerativeAI(model="gemini-1.5-flash", google_api_key=GOOGLE_API_KEY)
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
 
-print("LLM is set to Gemini.")
+print(f"LLM is set to {GEMINI_MODEL}.")
 
 # Set up the retrieve function
 
 def retrieve(question: str):
 
     retriever = db.as_retriever(search_kwargs={"k": 4})
-    docs = retriever.get_relevant_documents(question)
+    docs = retriever.invoke(question)
 
     # Print each chunk with its page number and file name
     print("Retrieved Document Chunks: ")
@@ -99,40 +104,46 @@ def retrieve(question: str):
         print(doc.page_content)
         print("-" * 40) # Separator
 
-    # Combine the retrieved chunks as the context
-    context = "\n".join([doc.page_content for doc in docs])
+    # Combine the retrieved chunks as the context, each labeled with its source and page for citation
+    context = "\n\n".join(
+        f"[{i+1}] ({os.path.basename(str(doc.metadata.get('source', 'N/A')))}, page {doc.metadata.get('page', 'N/A')})\n{doc.page_content}"
+        for i, doc in enumerate(docs)
+    )
 
-    import textwrap
     prompt = textwrap.dedent(f"""
-        Answer the question based on the following context. If the question cannot be answered using the information in the context, only reply 'I don't know'.
+        Answer the question based on the following context. Cite the chunks you use by their numbers, e.g. [1].
+        If the question cannot be answered using the information in the context, only reply 'I don't know'.
 
         Question: {question}
 
-        Context: {context}
+        Context:
+        {{context}}
 
-        """)
+        """).replace("{context}", context)
 
     print ("\n Generated Prompt: ")
     print (prompt)
     print("\n Answer: ")
     answer = llm.invoke(prompt)
-    print(answer.content)
+    print(answer.text)
 
 print("The function retrieve() is created.")
 
-# Ingest a PDF
+if __name__ == "__main__":
 
-file_path = input("Your File Path: ")
+    # Ingest a PDF
 
-db = ingest(file_path)
+    file_path = input("Your File Path: ")
 
-if db:
-    collection = db.get()
-    print(f"\nNumber of total embedding vectors in the database: {len(collection['ids'])}")
-else:
-    print("File does not exist!")
+    db = ingest(file_path)
 
-# Answer a question
+    if db:
+        collection = db.get()
+        print(f"\nNumber of total embedding vectors in the database: {len(collection['ids'])}")
+    else:
+        sys.exit("File does not exist!")
 
-query = input("Your Question: ")
-retrieve(query)
+    # Answer a question
+
+    query = input("Your Question: ")
+    retrieve(query)
